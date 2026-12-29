@@ -2,9 +2,11 @@ package com.example.geonote
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
+import android.util.Size
 import android.content.pm.PackageManager
 import android.graphics.*
 import android.net.Uri
@@ -15,7 +17,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.*
 import androidx.activity.ComponentActivity
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
 import androidx.camera.effects.OverlayEffect
@@ -27,27 +28,21 @@ import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
     private lateinit var preview: PreviewView
-    private lateinit var shutter: Button
-    private lateinit var mode: Button
+    private lateinit var shutter: ImageButton
+    private lateinit var galleryButton: ImageButton
+    private lateinit var modeButtons: List<ImageButton>
     private lateinit var stamp: LocationStamp
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private var effect: OverlayEffect? = null
-    private var videoMode = false
+    private var mode = PHOTO
     private var front = false
-    private var lastUri: Uri? = null
-    private var lastType = "image/jpeg"
     private val worker = Executors.newSingleThreadExecutor()
     private val overlayThread = HandlerThread("overlay")
 
     private val permissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) { begin() }
-
-    private val picker = registerForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
-        if (uris.isNotEmpty()) askTitle(uris)
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,45 +76,96 @@ class MainActivity : ComponentActivity() {
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
-    private fun button(text: String, action: () -> Unit) = Button(this).apply {
-        this.text = text
-        isAllCaps = false
-        setOnClickListener { action() }
-    }
-
-    private fun row(vararg buttons: Button) = LinearLayout(this).apply {
-        gravity = Gravity.CENTER
-        buttons.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
-    }
-
     private fun buildScreen() {
         preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
-        shutter = button("Take photo") { if (videoMode) toggleRecording() else takePhoto() }
-        mode = button("Mode: Photo") {
-            if (recording == null) {
-                videoMode = !videoMode
-                mode.text = if (videoMode) "Mode: Video" else "Mode: Photo"
-                shutter.text = if (videoMode) "Record" else "Take photo"
+
+        modeButtons = listOf(
+            iconButton(R.drawable.ic_quick, "Quick share") { setMode(QUICK) },
+            iconButton(R.drawable.ic_camera, "Photo") { setMode(PHOTO) },
+            iconButton(R.drawable.ic_video, "Video") { setMode(VIDEO) })
+        val report = iconButton(R.drawable.ic_report, "PDF report") { openGallery(true) }
+        val modes = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            (modeButtons + report).forEach {
+                addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             }
         }
-        val top = row(
-            button("Gallery") { openLast() },
-            button("Share") { share() },
-            button("PDF report") {
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            })
-        val bottom = row(mode, shutter, button("Flip") {
+
+        shutter = ImageButton(this).apply {
+            setOnClickListener { if (mode == VIDEO) toggleRecording() else takePhoto() }
+        }
+        galleryButton = iconButton(R.drawable.ic_gallery, "Gallery") { openGallery(false) }
+        val flip = iconButton(R.drawable.ic_flip, "Switch camera") {
             if (recording == null) { front = !front; startCamera() }
-        })
-        val root = LinearLayout(this).apply {
+        }
+        val bottom = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(16))
+            listOf(galleryButton to 60, shutter to 76, flip to 60).forEach { (view, size) ->
+                val slot = FrameLayout(context)
+                slot.addView(view, FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER))
+                addView(slot, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            }
+        }
+
+        setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
             fitsSystemWindows = true
-            addView(top)
             addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(modes)
             addView(bottom)
+        })
+        setMode(PHOTO)
+    }
+
+    private fun setMode(new: Int) {
+        if (recording != null) return
+        mode = new
+        modeButtons.forEachIndexed { i, button ->
+            button.imageTintList = ColorStateList.valueOf(if (i == new) AMBER else Color.WHITE)
         }
-        setContentView(root)
+        shutter.contentDescription = if (new == VIDEO) "Record" else "Take photo"
+        drawShutter()
+    }
+
+    private fun drawShutter() {
+        shutter.background = GradientDrawable().apply {
+            shape = if (recording != null) GradientDrawable.RECTANGLE else GradientDrawable.OVAL
+            cornerRadius = dp(14).toFloat()
+            setColor(when (mode) { VIDEO -> Color.RED; QUICK -> AMBER; else -> Color.WHITE })
+            setStroke(dp(4), Color.GRAY)
+        }
+    }
+
+    private fun openGallery(report: Boolean) {
+        startActivity(Intent(this, GalleryActivity::class.java).putExtra("report", report))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        showLastThumbnail()
+    }
+
+    /** The gallery button shows the newest capture, or the gallery icon if there is none. */
+    private fun showLastThumbnail() {
+        worker.execute {
+            val thumb = runCatching {
+                Captures.load(this).firstOrNull()
+                    ?.let { contentResolver.loadThumbnail(it.uri, Size(200, 200), null) }
+            }.getOrNull()
+            runOnUiThread {
+                if (thumb != null) {
+                    galleryButton.imageTintList = null
+                    galleryButton.scaleType = ImageView.ScaleType.CENTER_CROP
+                    galleryButton.setImageBitmap(thumb)
+                } else {
+                    galleryButton.imageTintList = ColorStateList.valueOf(Color.WHITE)
+                    galleryButton.scaleType = ImageView.ScaleType.CENTER
+                    galleryButton.setImageResource(R.drawable.ic_gallery)
+                }
+            }
+        }
     }
 
     private fun begin() {
@@ -209,7 +255,11 @@ class MainActivity : ComponentActivity() {
                 }
                 runOnUiThread {
                     shutter.isEnabled = true
-                    result.onSuccess { uri -> lastUri = uri; lastType = "image/jpeg"; toast("Photo saved") }
+                    result.onSuccess { uri ->
+                        showLastThumbnail()
+                        if (mode == QUICK) Captures.share(this@MainActivity, listOf(uri), "image/jpeg")
+                        else toast("Photo saved")
+                    }
                         .onFailure { e -> toast("Could not save: ${e.message}") }
                 }
             }
@@ -239,49 +289,22 @@ class MainActivity : ComponentActivity() {
             .build()
         var pending = capture.output.prepareRecording(this, options)
         if (granted(Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled()
-        shutter.text = "Stop"
         recording = pending.start(ContextCompat.getMainExecutor(this)) { event ->
             if (event is VideoRecordEvent.Finalize) {
                 recording = null
-                shutter.text = if (videoMode) "Record" else "Take photo"
+                drawShutter()
                 if (!event.hasError()) {
-                    lastUri = event.outputResults.outputUri
-                    lastType = "video/mp4"
+                    showLastThumbnail()
                     toast("Video saved")
                 } else toast("Recording error ${event.error}")
             }
         }
+        drawShutter()
     }
 
-    private fun open(uri: Uri, type: String) {
-        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        runCatching { startActivity(intent) }.onFailure { toast("No app can open this file") }
-    }
-
-    private fun openLast() = lastUri?.let { open(it, lastType) } ?: toast("Take a photo or video first")
-
-    private fun share(uri: Uri? = lastUri, type: String = lastType) {
-        if (uri == null) return toast("Take a photo or video first")
-        val intent = Intent(Intent.ACTION_SEND).setType(type)
-            .putExtra(Intent.EXTRA_STREAM, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(Intent.createChooser(intent, "Share"))
-    }
-
-    private fun askTitle(photos: List<Uri>) {
-        val input = EditText(this).apply { hint = "Report title" }
-        AlertDialog.Builder(this).setTitle("New report").setView(input)
-            .setPositiveButton("Create") { _, _ ->
-                val title = input.text.toString().ifBlank { "Photo report" }
-                worker.execute {
-                    val result = runCatching { PdfReport.create(applicationContext, title, photos) }
-                    runOnUiThread {
-                        result.onSuccess { share(it, "application/pdf") }
-                            .onFailure { toast("Report failed: ${it.message}") }
-                    }
-                }
-            }
-            .setNegativeButton("Cancel", null).show()
+    private companion object {
+        const val QUICK = 0
+        const val PHOTO = 1
+        const val VIDEO = 2
     }
 }

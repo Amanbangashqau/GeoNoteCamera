@@ -1,4 +1,4 @@
-# GeoNote Camera (first version, not yet compiled or tested)
+# GeoNote Camera
 
 Photo and video with a location/time stamp, OpenStreetMap inset, PDF reports.
 Needs Android 10 or newer.
