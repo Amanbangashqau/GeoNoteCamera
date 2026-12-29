@@ -16,7 +16,9 @@ import java.util.concurrent.Executors
 /** Tracks location, looks up the address and map, and draws the stamp. */
 class LocationStamp(private val context: Context) : LocationListener {
     @Volatile var location: Location? = null
-    @Volatile private var address = ""
+    @Volatile var address = ""
+        private set
+    @Volatile var note = ""
     @Volatile private var map: Bitmap? = null
     private var lookedUp: Location? = null
     private var lookupTime = 0L
@@ -62,7 +64,7 @@ class LocationStamp(private val context: Context) : LocationListener {
     /** Draws the stamp along the bottom of a width x height picture. */
     fun draw(canvas: Canvas, width: Float, height: Float) {
         val u = minOf(width, height) / 100f
-        val top = height - 34 * u
+        val top = height - (if (note.isEmpty()) 34 else 40) * u
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         paint.color = Color.argb(170, 0, 0, 0)
         canvas.drawRoundRect(2 * u, top, width - 2 * u, height - 2 * u, 3 * u, 3 * u, paint)
@@ -90,6 +92,7 @@ class LocationStamp(private val context: Context) : LocationListener {
             }
         }
 
+        if (note.isNotEmpty()) line(note.take(45), 3.4f)
         val fix = location
         if (fix == null) {
             line("Waiting for location...", 4f)
